@@ -3,6 +3,6 @@
 
 #include <string>
 
-const std::string GIT_COMMIT_HASH = "GitHub/iamf-tools@d7354b29d99c4d0198975568d4c23d5be0680f11";
+const std::string GIT_COMMIT_HASH = "GitHub/iamf-tools@edd0e2931aaa95648548f8ae7e98151737e2b9e6";
 
 #endif  // GIT_INFO_H

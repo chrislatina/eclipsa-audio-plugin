@@ -75,7 +75,9 @@ set(PROTO_FILES
         audio_element.proto
         audio_frame.proto
         codec_config.proto
+        element_gain_offset_config.proto
         ia_sequence_header.proto
+        metadata_obu.proto
         mix_presentation.proto
         obu_header.proto
         output_audio_format.proto
@@ -85,6 +87,7 @@ set(PROTO_FILES
         temporal_delimiter.proto
         test_vector_metadata.proto
         encoder_control_metadata.proto
+        types.proto
         user_metadata.proto
 )
 
