@@ -15,8 +15,6 @@ package iamf_tools_cli_proto;
 option features.enum_type = CLOSED;
 
 enum AnimationType {
-  option deprecated = true;
-
   ANIMATE_INVALID = 0;
   ANIMATE_STEP = 1;
   ANIMATE_LINEAR = 2;
@@ -75,7 +73,7 @@ message AnimatedParameterDataInt16 {
 }
 
 message MixGainParameterData {
-  AnimationType animation_type = 1 [deprecated = true];
+  AnimationType animation_type = 1;
   AnimatedParameterDataInt16 param_data = 2;
 }
 

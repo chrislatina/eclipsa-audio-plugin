@@ -1,6 +1,6 @@
 - Compiled from: https://github.com/AOMediaCodec/iamf-tools.git
-- Commit: https://github.com/AOMediaCodec/iamf-tools/commit/edd0e2931aaa95648548f8ae7e98151737e2b9e6
-- Version: Post-v2.1.0 (unreleased; pulls in per-audio-element headphones_rendering_mode fix from commit 833de33a, not yet in a tagged release)
+- Commit: https://github.com/AOMediaCodec/iamf-tools/commit/d7354b29d99c4d0198975568d4c23d5be0680f11
+- Version: 2.0.0
 
 ### Update notes
 - The commit hash on line 2 must be updated to reflect the commit used for compiling the .dylib file.

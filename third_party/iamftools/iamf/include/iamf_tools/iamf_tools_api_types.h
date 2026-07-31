@@ -123,10 +123,6 @@ enum class OutputLayout {
   // Ordered as [FL, FR, FC, LFE, BL, BR, FLc, FRc, SiL, SiR, TpFL, TpFR, TpBL,
   // TpBR, TpSiL, TpSiR].
   kIAMF_SoundSystemExtension_6_9_0 = 13,
-
-  // Binaural.
-  // Ordered as [L, R].
-  kIAMF_Binaural = 14,
 };
 
 /*!\brief Request a particular ID and/or layout for the output.
@@ -173,18 +169,6 @@ enum class ChannelOrdering {
   // Also matches Windows/WAVE for the channels that are defined. See
   // https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ksmedia/ns-ksmedia-waveformatextensible
   kOrderingForAndroid = 1,
-};
-
-// Settings for trimming audio frames.
-// When decoding audio that is encapsulated in an MP4, the trimming may be done
-// by any other layer, for example, the MP4 library may already expect to handle
-// trimming itself based on the `edts` and `elst` boxes.  Set the appropriate
-// members of this struct to `false` to disable trimming in the decoder.
-struct TrimmingSettings {
-  // If true, the decoder will trim `num_samples_to_trim_at_start`
-  bool trim_beginning = true;
-  // If true, the decoder will trim `num_samples_to_trim_at_end`
-  bool trim_end = true;
 };
 
 }  // namespace api
