@@ -56,6 +56,7 @@ void PremiereProFileOutputProcessor::prepareToPlay(double sampleRate,
 
   numSamples_ = samplesPerBlock;
   sampleTally_ = 0;
+  framesWritten_ = 0;
   sampleRate_ = sampleRate;
 }
 
@@ -85,11 +86,32 @@ void PremiereProFileOutputProcessor::processBlock(
   if (!shouldBufferBeWritten(buffer)) {
     return;
   }
+  framesWritten_ += buffer.getNumSamples();
 
   //  Write the audio data to the wav file writers
   for (auto& writer : iamfWavFileWriters_) {
-    writer->write(buffer);
+    if (!writer->write(buffer)) {
+      // A per-audio-element frame write failed mid-export (e.g. disk full).
+      // Record it unless a more specific error is already on record,
+      // mirroring the guard used for the IAMF path below and in the base
+      // FileOutputProcessor::processBlock.
+      FileExport config = fileExportRepository_.get();
+      if (config.recordExportErrorIfUnset(kFileWriteFailed)) {
+        fileExportRepository_.update(config);
+      }
+    }
   }
 
-  iamfFileWriter_->writeFrame(buffer);
+  if (iamfFileWriter_ && !iamfFileWriter_->writeFrame(buffer)) {
+    // A frame write failed mid-export (e.g. disk full). Record it unless a
+    // more specific error is already on record, mirroring the guard used in
+    // FileOutputProcessor::processBlock and closeFileExport. The null check
+    // also guards against a null iamfFileWriter_ here (e.g. an invalid
+    // export path leaves performingRender_ true but iamfFileWriter_ unset),
+    // which this override previously dereferenced unconditionally.
+    FileExport config = fileExportRepository_.get();
+    if (config.recordExportErrorIfUnset(kFileWriteFailed)) {
+      fileExportRepository_.update(config);
+    }
+  }
 }

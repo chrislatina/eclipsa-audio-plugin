@@ -95,6 +95,95 @@ TEST_F(FileOutputTests, iamf_pp_lpc_2ae_expl_1mp) {
   std::filesystem::remove(iamfOutPath);  // Rm for next iteration
 }
 
+// Regression test: PremiereProFileOutputProcessor::processBlock previously
+// called iamfFileWriter_->writeFrame(buffer) unconditionally. An invalid
+// export path leaves performingRender_ true (set unconditionally early in
+// the inherited initializeFileExport) while iamfFileWriter_ stays null (path
+// validation fails before the writer is constructed), so this exercised a
+// null-pointer dereference before the write-failure fix added the guard.
+TEST_F(FileOutputTests, pp_invalid_path_does_not_crash) {
+  const juce::Uuid kAE = addAudioElement(Speakers::kStereo);
+  const juce::Uuid kMP = addMixPresentation();
+  addAudioElementsToMix(kMP, {kAE});
+
+  const std::filesystem::path kInvalidIamfPath = "/invalid_path/test.iamf";
+  FileExport config = fileExportRepository.get();
+  config.setExportFile(kInvalidIamfPath.string());
+  fileExportRepository.update(config);
+
+  bouncePremiereProAudio(fileExportRepository, fpbr, audioElementRepository,
+                         mixRepository, mixPresentationLoudnessRepository);
+
+  EXPECT_EQ(fileExportRepository.get().getExportError(),
+            ExportError::kInvalidExportPath);
+}
+
+// Regression test: PremiereProFileOutputProcessor::processBlock previously
+// never incremented framesWritten_ (only the base FileOutputProcessor's
+// override did), so the audio/video duration-mismatch check in the shared,
+// inherited closeFileExport() was always guarded off (framesWritten_ stayed
+// 0) for every Premiere Pro export, silently defeating the warning for this
+// entire export path.
+TEST_F(FileOutputTests, pp_flags_mismatch_when_video_longer_than_audio) {
+  const juce::Uuid kAE = addAudioElement(Speakers::kStereo);
+  const juce::Uuid kMP = addMixPresentation();
+  addAudioElementsToMix(kMP, {kAE});
+
+  setTestExportOpts({.codec = AudioCodec::LPCM, .exportVideo = true});
+
+  bouncePremiereProAudio(fileExportRepository, fpbr, audioElementRepository,
+                         mixRepository, mixPresentationLoudnessRepository);
+
+  ASSERT_TRUE(std::filesystem::exists(videoOutPath));
+  EXPECT_EQ(fileExportRepository.get().getExportError(),
+            ExportError::kVideoLongerThanAudio);
+}
+
+// Regression test: the base FileOutputProcessor test suite covers the
+// opposite direction (audio outlasting video) and the no-mismatch case, but
+// the Premiere Pro path -- whose framesWritten_ tracking this PR also fixes
+// -- previously only exercised the video-longer-than-audio direction above.
+// Rendering well past the ~3.77s test video's duration means the exported
+// audio now outlasts the video, so the export error should flip to the
+// opposite-direction warning instead of clearing.
+TEST_F(FileOutputTests, pp_flags_mismatch_when_audio_longer_than_video) {
+  const juce::Uuid kAE = addAudioElement(Speakers::kStereo);
+  const juce::Uuid kMP = addMixPresentation();
+  addAudioElementsToMix(kMP, {kAE});
+
+  setTestExportOpts({.codec = AudioCodec::LPCM, .exportVideo = true});
+
+  // ~5.3 seconds at 48kHz/128 frames per block -- longer than the ~3.77s
+  // default test video.
+  bouncePremiereProAudio(fileExportRepository, fpbr, audioElementRepository,
+                         mixRepository, mixPresentationLoudnessRepository,
+                         48000, 128, 2000);
+
+  ASSERT_TRUE(std::filesystem::exists(videoOutPath));
+  EXPECT_EQ(fileExportRepository.get().getExportError(),
+            ExportError::kAudioLongerThanVideo);
+}
+
+// Regression test: bouncing audio to closely match the test video's own
+// ~3.77s duration on the Premiere Pro path should leave the export error
+// clear in either direction, mirroring the base FileOutputProcessor coverage.
+TEST_F(FileOutputTests, pp_no_mismatch_when_durations_match) {
+  const juce::Uuid kAE = addAudioElement(Speakers::kStereo);
+  const juce::Uuid kMP = addMixPresentation();
+  addAudioElementsToMix(kMP, {kAE});
+
+  setTestExportOpts({.codec = AudioCodec::LPCM, .exportVideo = true});
+
+  // ~3.77 seconds at 48kHz/128 frames per block -- matches the default test
+  // video's own duration within the mismatch tolerance.
+  bouncePremiereProAudio(fileExportRepository, fpbr, audioElementRepository,
+                         mixRepository, mixPresentationLoudnessRepository,
+                         48000, 128, 1413);
+
+  ASSERT_TRUE(std::filesystem::exists(videoOutPath));
+  EXPECT_EQ(fileExportRepository.get().getExportError(), ExportError::kNoError);
+}
+
 TEST_F(FileOutputTests, pp_validate_file_checksum) {
   const juce::Uuid kAE = addAudioElement(Speakers::kStereo);
   const juce::Uuid kMP = addMixPresentation();

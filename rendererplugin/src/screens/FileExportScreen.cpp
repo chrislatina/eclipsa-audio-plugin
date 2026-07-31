@@ -21,6 +21,7 @@
 #include "data_structures/src/FilePlayback.h"
 #include "data_structures/src/MixPresentation.h"
 #include "data_structures/src/TimeFormatConverter.h"
+#include "processors/file_output/FilePermissions.h"
 
 FileExportScreen::FileExportScreen(MainEditor& editor,
                                    RepositoryCollection repos,
@@ -203,7 +204,7 @@ FileExportScreen::FileExportScreen(MainEditor& editor,
   // Add the codec options
   codecSelector_.addOption("LPCM");
   codecSelector_.addOption("FLAC");
-  codecSelector_.addOption("OPUS");
+  codecSelector_.addOption("OPUS", "48kHz ONLY");
   codecSelector_.setSelectedIndex((int)config.getAudioCodec(),
                                   juce::NotificationType::dontSendNotification);
   codecSelector_.onChange([this] {
@@ -322,6 +323,25 @@ FileExportScreen::FileExportScreen(MainEditor& editor,
           config.setExportFile(exportPath_.getText());
           config.setExportFolder(
               file.getResult().getParentDirectory().getFullPathName());
+#if JUCE_MAC
+          // Create a security-scoped bookmark while the Powerbox access grant
+          // from NSSavePanel is still active. Without this, sandboxed hosts
+          // (e.g. Logic Pro) will deny writes when the export is triggered
+          // later using only the stored path string.
+
+          // Note that the security scoped bookmark will be persisted to file
+          // so that it can be re-used the next time the file will be opened
+          // to maintain access to the export folder location. Bookmarks are
+          // tied to a specific folder, user and machine, so there is no risk if
+          // the project file is shared between users.
+          std::string securityBookmark =
+              createSecurityScopedBookmark(file.getResult()
+                                               .getParentDirectory()
+                                               .getFullPathName()
+                                               .toStdString());
+          LOG_DEBUG(0, "FileOutputProcessor: Created security scoped bookmark");
+          config.setSecurityBookmark(juce::String(securityBookmark));
+#endif
           repository_->update(config);
 
           FilePlayback playbackConfig = filePlaybackRepository_->get();
@@ -434,7 +454,8 @@ FileExportScreen::FileExportScreen(MainEditor& editor,
   startTimer_.setText(
       timeToString(config.getStartSampleIdx(), startTimeFormat_));
   startTimer_.onTextChanged([this] {
-    long startTime = stringToSamples(startTimer_.getText(), startTimeFormat_);
+    juce::int64 startTime =
+        stringToSamples(startTimer_.getText(), startTimeFormat_);
     if (startTime < 0) {
       juce::String errorMsg = "Invalid time format. Expected: ";
       switch (startTimeFormat_) {
@@ -461,7 +482,7 @@ FileExportScreen::FileExportScreen(MainEditor& editor,
   });
   endTimer_.setText(timeToString(config.getEndSampleIdx(), endTimeFormat_));
   endTimer_.onTextChanged([this] {
-    long endTime = stringToSamples(endTimer_.getText(), endTimeFormat_);
+    juce::int64 endTime = stringToSamples(endTimer_.getText(), endTimeFormat_);
     if (endTime < 0) {
       juce::String errorMsg = "Invalid time format. Expected: ";
       switch (endTimeFormat_) {
@@ -784,7 +805,7 @@ void FileExportScreen::paint(juce::Graphics& g) {
   exportValidation_.setBounds(validationBounds);
 };
 
-juce::String FileExportScreen::timeToString(long sampleCount,
+juce::String FileExportScreen::timeToString(juce::int64 sampleCount,
                                             TimeFormat format) {
   const int sr = repository_->get().getSampleRate();
   const double seconds = (sr > 0) ? static_cast<double>(sampleCount) / sr : 0.0;
@@ -806,26 +827,30 @@ juce::String FileExportScreen::timeToString(long sampleCount,
   }
 }
 
-long FileExportScreen::stringToSamples(juce::String val, TimeFormat format) {
+juce::int64 FileExportScreen::stringToSamples(juce::String val,
+                                              TimeFormat format) {
   const int sr = repository_->get().getSampleRate();
   switch (format) {
     case TimeFormat::HoursMinutesSeconds:
-      return static_cast<long>(TimeFormatConverter::hmsToSeconds(val) * sr);
+      return static_cast<juce::int64>(TimeFormatConverter::hmsToSeconds(val) *
+                                      sr);
     case TimeFormat::BarsBeats:
       if (cachedBpm_.hasValue() && cachedTimeSignature_.hasValue())
-        return static_cast<long>(TimeFormatConverter::barsBeatsToSeconds(
-                                     val, *cachedBpm_, *cachedTimeSignature_) *
-                                 sr);
+        return static_cast<juce::int64>(
+            TimeFormatConverter::barsBeatsToSeconds(val, *cachedBpm_,
+                                                    *cachedTimeSignature_) *
+            sr);
       return -1;
     case TimeFormat::Timecode:
       if (cachedFrameRate_.hasValue())
-        return static_cast<long>(
+        return static_cast<juce::int64>(
             TimeFormatConverter::timecodeToMs(
                 val, cachedFrameRate_->getEffectiveRate()) /
             1000.0 * sr);
       return -1;
     default:
-      return static_cast<long>(TimeFormatConverter::hmsToSeconds(val) * sr);
+      return static_cast<juce::int64>(TimeFormatConverter::hmsToSeconds(val) *
+                                      sr);
   }
 }
 

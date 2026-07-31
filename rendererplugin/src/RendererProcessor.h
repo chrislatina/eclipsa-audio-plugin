@@ -96,6 +96,9 @@ class RendererProcessor final : public ProcessorBase,
   }
 
   RoomSetupRepository& getRoomSetupRepository() { return roomSetupRepository_; }
+  FileExportRepository& getFileExportRepository() {
+    return fileExportRepository_;
+  }
   SpeakerMonitorData& getSpeakerMonitorData() { return monitorData_; }
   ChannelMonitorData& getChannelMonitorData() { return channelMonitorData_; }
   FilePlaybackProcessorData& getFilePlaybackProcessorData() { return fpbData_; }
@@ -182,7 +185,7 @@ class RendererProcessor final : public ProcessorBase,
   juce::SpinLock realtimeLock_;
   // Monitors if rendering in realtime mode or offline mode during debug builds
   // only
-  bool isRealtime_;
+  bool isNonRealtime_;
 
   //==============================================================================
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RendererProcessor)

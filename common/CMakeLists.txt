@@ -30,6 +30,7 @@ if (CI_TEST OR INTERNAL_TEST)
     add_subdirectory(logger/tests)
     add_subdirectory(data_structures/tests)
     add_subdirectory(substream_rdr/tests)
+    add_subdirectory(components/tests)
 endif ()
 
 #====================================================================
@@ -126,6 +127,7 @@ target_link_libraries(eclipsa_common INTERFACE
         logger
         data_repository
         data_structures
+        juce::juce_gui_extra
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags

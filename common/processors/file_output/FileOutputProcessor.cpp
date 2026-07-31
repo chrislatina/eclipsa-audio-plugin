@@ -16,14 +16,22 @@
 
 #include <logger/logger.h>
 
-#include <filesystem>
 #include <string>
 
+#include "WriteFailureClassifier.h"
 #include "data_repository/implementation/FilePlaybackRepository.h"
 #include "data_structures/src/AudioElement.h"
 #include "data_structures/src/FileExport.h"
 #include "data_structures/src/FilePlayback.h"
 #include "iamf_export_utils/IAMFExportUtil.h"
+
+// Delegates to the shared classifier (WriteFailureClassifier.h) so every
+// writer path (IAMF, per-audio-element WAV, direct WAV export) classifies
+// failures the same way. Kept as a member for existing callers/tests.
+ExportError FileOutputProcessor::classifyWriteFailure(
+    const juce::String& path) {
+  return ::classifyWriteFailure(path);
+}
 
 //==============================================================================
 FileOutputProcessor::FileOutputProcessor(
@@ -38,9 +46,13 @@ FileOutputProcessor::FileOutputProcessor(
       fpbr_(filePlaybackRepository),
       audioElementRepository_(audioElementRepository),
       mixPresentationRepository_(mixPresentationRepository),
-      mixPresentationLoudnessRepository_(mixPresentationLoudnessRepository) {}
+      mixPresentationLoudnessRepository_(mixPresentationLoudnessRepository),
+      securityScopedHandle_(nullptr) {}
 
-FileOutputProcessor::~FileOutputProcessor() = default;
+FileOutputProcessor::~FileOutputProcessor() {
+  stopSecurityScopedAccess(securityScopedHandle_);
+  securityScopedHandle_ = nullptr;
+}
 
 //==============================================================================
 const juce::String FileOutputProcessor::getName() const {
@@ -58,6 +70,7 @@ void FileOutputProcessor::prepareToPlay(const double sampleRate,
   }
   numSamples_ = samplesPerBlock;
   sampleTally_ = 0;
+  framesWritten_ = 0;
   sampleRate_ = sampleRate;
 }
 
@@ -92,21 +105,39 @@ void FileOutputProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // If we are not performing a render or the buffer is empty, do not write
     return;
   }
+  framesWritten_ += buffer.getNumSamples();
 
   // Process audio elements individually as Wav files
   for (int i = 0; i < iamfWavFileWriters_.size(); ++i) {
-    iamfWavFileWriters_[i]->write(buffer);
+    if (!iamfWavFileWriters_[i]->write(buffer)) {
+      // A per-audio-element frame write failed mid-export (e.g. disk full,
+      // WAV size limit exceeded). Record it unless a more specific error is
+      // already on record, mirroring the guard used for the IAMF path below.
+      FileExport config = fileExportRepository_.get();
+      if (config.recordExportErrorIfUnset(kFileWriteFailed)) {
+        fileExportRepository_.update(config);
+      }
+    }
   }
 
   // Process IAMF File
-  if (iamfFileWriter_) {
-    iamfFileWriter_->writeFrame(buffer);
+  if (iamfFileWriter_ && !iamfFileWriter_->writeFrame(buffer)) {
+    // A frame write failed mid-export (e.g. disk full). Record it unless a
+    // more specific error is already on record, mirroring the guard used at
+    // close-time and mux-time in closeFileExport.
+    FileExport config = fileExportRepository_.get();
+    if (config.recordExportErrorIfUnset(kFileWriteFailed)) {
+      fileExportRepository_.update(config);
+    }
   }
 }
 
 //==============================================================================
 void FileOutputProcessor::initializeFileExport(FileExport& config) {
   LOG_ANALYTICS(0, "Beginning .iamf file export");
+  securityScopedHandle_ =
+      startSecurityScopedAccess(config.getSecurityBookmark().toStdString());
+  LOG_DEBUG(0, "FileOutputProcessor: Starting security scoped access");
   performingRender_ = true;
   startSampleIdx_ = config.getStartSampleIdx();
   endSampleIdx_ = config.getEndSampleIdx();
@@ -129,9 +160,12 @@ void FileOutputProcessor::initializeFileExport(FileExport& config) {
         config.getAudioCodec(), *audioElements[i]));
   }
   sampleTally_ = 0;
+  framesWritten_ = 0;
 
   // Set the sample tally in the configuration for FLAC encoding
   config.setSampleTally(sampleTally_);
+  // Every export begins from a clean slate.
+  config.setExportError(kNoError);
   fileExportRepository_.update(config);
   // Reset the playback processor to stop any ongoing playback
   FilePlayback fpb = fpbr_.get();
@@ -155,10 +189,32 @@ void FileOutputProcessor::initializeFileExport(FileExport& config) {
       iamfFileWriter_ = nullptr;
       LOG_ERROR(0, "IAMF File Writer: Failed to open file for writing: " +
                        kIamfPath.toStdString());
+      config.setExportError(classifyWriteFailure(kIamfPath));
+      fileExportRepository_.update(config);
     }
   } else {
     LOG_WARNING(
         0, "FileOutputProcessor: Cannot write IAMF data to an invalid path.");
+    config.setExportError(kInvalidExportPath);
+    fileExportRepository_.update(config);
+  }
+
+  // Check the per-audio-element WAV writers for open failures (invalid or
+  // oversized element-name-derived filename, permission denied, disk full).
+  // Runs after the IAMF checks above so an IAMF-path error always wins --
+  // the guard below only ever records the first error of the export.
+  for (const auto& writer : iamfWavFileWriters_) {
+    if (!writer->isOpen()) {
+      LOG_ERROR(0,
+                "FileOutputProcessor: Failed to open per-audio-element WAV "
+                "file for writing: " +
+                    writer->getFilePath());
+      FileExport freshConfig = fileExportRepository_.get();
+      if (freshConfig.recordExportErrorIfUnset(
+              classifyWriteFailure(juce::String(writer->getFilePath())))) {
+        fileExportRepository_.update(freshConfig);
+      }
+    }
   }
 }
 
@@ -166,19 +222,53 @@ void FileOutputProcessor::closeFileExport(const FileExport& config) {
   LOG_ANALYTICS(0, "closing writers and exporting IAMF file");
   // close the output file, since rendering is completed
   for (const auto& writer : iamfWavFileWriters_) {
-    writer->close();
+    if (!writer->close()) {
+      // The writer was opened successfully but failed to close/flush -- an
+      // unreported write failure. Only escalate if nothing more specific has
+      // already been recorded earlier in this export (mirrors the IAMF close
+      // guard just below).
+      FileExport freshConfig = fileExportRepository_.get();
+      if (freshConfig.recordExportErrorIfUnset(kFileWriteFailed)) {
+        fileExportRepository_.update(freshConfig);
+      }
+    }
   }
 
   // If muxing is enabled and audio export was successful, mux the audio and
   // video files.
+  const bool kHadIamfWriter = iamfFileWriter_ != nullptr;
   const bool kIamfExported = iamfFileWriter_ ? iamfFileWriter_->close() : false;
+  if (kHadIamfWriter && !kIamfExported) {
+    // The writer was opened successfully but failed to close/finalize --
+    // an unreported write failure. Only escalate if nothing more specific
+    // has already been recorded earlier in this export.
+    FileExport freshConfig = fileExportRepository_.get();
+    if (freshConfig.recordExportErrorIfUnset(kFileWriteFailed)) {
+      fileExportRepository_.update(freshConfig);
+    }
+  }
   if (kIamfExported && fileExportRepository_.get().getExportVideo()) {
-    const bool kMuxIamfSuccess =
-        IAMFExportHelper::muxIAMF(fileExportRepository_.get());
+    double videoDurationSec = -1.0;
+    const bool kMuxIamfSuccess = IAMFExportHelper::muxIAMF(
+        fileExportRepository_.get(), &videoDurationSec);
 
     if (!kMuxIamfSuccess) {
       LOG_WARNING(0,
                   "IAMF Muxing: Failed to mux IAMF file with provided video.");
+      FileExport freshConfig = fileExportRepository_.get();
+      if (freshConfig.recordExportErrorIfUnset(kMuxFailed)) {
+        fileExportRepository_.update(freshConfig);
+      }
+    }
+
+    // Only run the mismatch check when the mux above succeeded. If it
+    // failed, kMuxFailed is already on record, and videoDurationSec may
+    // hold a duration muxVideo() read from the destination file before one
+    // of its own later failure points (final rename, track-count
+    // verification, etc.) -- gating here avoids acting on a duration read
+    // from a mux that did not actually complete.
+    if (kMuxIamfSuccess) {
+      checkAudioVideoDurationMismatch(videoDurationSec);
     }
   }
 
@@ -197,6 +287,52 @@ void FileOutputProcessor::closeFileExport(const FileExport& config) {
   fpb.setPlaybackFile(kExport.getExportFile());
   fpb.setPlaybackCommand(FilePlayback::PlaybackCommand::kPause);
   fpbr_.update(fpb);
+
+  LOG_DEBUG(0, "FileOutputProcessor: Stopping security scoped access");
+  stopSecurityScopedAccess(securityScopedHandle_);
+  securityScopedHandle_ = nullptr;
+}
+
+void FileOutputProcessor::checkAudioVideoDurationMismatch(
+    double videoDurationSec) {
+  // Note: framesWritten_ == 0 is intentionally NOT gated out here -- only
+  // sampleRate_ > 0 is required. This is defense-in-depth for a
+  // hypothetical future codec path that completes a zero-frame mux; today, a
+  // zero-frame export always fails the mux outright (kMuxFailed) before this
+  // function is ever reached (see
+  // FileOutputTests.mux_zero_frame_export_fails_mux_not_silently_skips), so
+  // the framesWritten_ == 0 case is not actually exercised via this branch in
+  // practice.
+  if (!(sampleRate_ > 0)) {
+    return;
+  }
+  constexpr double kDurationMismatchToleranceSec = 0.05;
+  const double kAudioDurationSec =
+      static_cast<double>(framesWritten_) / sampleRate_;
+  if (videoDurationSec <= 0.0) {
+    return;
+  }
+  FileExport freshConfig = fileExportRepository_.get();
+  ExportError mismatchError = kNoError;
+  if (videoDurationSec > kAudioDurationSec + kDurationMismatchToleranceSec) {
+    mismatchError = kVideoLongerThanAudio;
+  } else if (kAudioDurationSec >
+             videoDurationSec + kDurationMismatchToleranceSec) {
+    mismatchError = kAudioLongerThanVideo;
+  }
+  if (mismatchError != kNoError &&
+      freshConfig.recordExportErrorIfUnset(mismatchError)) {
+    LOG_WARNING(0,
+                "FileOutputProcessor: Audio/video duration mismatch -- "
+                "audio: " +
+                    std::to_string(kAudioDurationSec) +
+                    "s, video: " + std::to_string(videoDurationSec) + "s (" +
+                    std::string(mismatchError == kVideoLongerThanAudio
+                                    ? "video longer than audio"
+                                    : "audio longer than video") +
+                    ").");
+    fileExportRepository_.update(freshConfig);
+  }
 }
 
 bool FileOutputProcessor::shouldBufferBeWritten(
@@ -205,7 +341,7 @@ bool FileOutputProcessor::shouldBufferBeWritten(
     return false;
   }
 
-  const long currentSample = sampleTally_;
+  const juce::int64 currentSample = sampleTally_;
   sampleTally_ += buffer.getNumSamples();
 
   // No range specified — write everything
