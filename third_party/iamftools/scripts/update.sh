@@ -65,8 +65,17 @@ cc_shared_library(
 EOL
 
 # Build the shared library.
+#
+# --compilation_mode=opt: this was previously missing here (unlike the
+# sibling obr/scripts/update.sh, which already builds OBR itself with
+# --compilation_mode=opt). Without it, DCHECK-guarded bounds checks stay
+# compiled in and no optimizations are applied -- measured directly on a
+# real 96kHz 7.1.4 binaural decode: 0.88x real-time (cannot sustain
+# playback) unoptimized vs 14.2x real-time with just this flag added, no
+# other code changes. Keep this in sync with obr/scripts/update.sh.
 echo "Building shared library..."
 (cd "$TEMP_DIR" && bazel build \
+    --compilation_mode=opt \
     --copt="-g" \
     --strip="never" \
     --macos_minimum_os=14 \
