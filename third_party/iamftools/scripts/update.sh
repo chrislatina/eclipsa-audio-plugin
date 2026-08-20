@@ -73,15 +73,59 @@ EOL
 # real 96kHz 7.1.4 binaural decode: 0.88x real-time (cannot sustain
 # playback) unoptimized vs 14.2x real-time with just this flag added, no
 # other code changes. Keep this in sync with obr/scripts/update.sh.
+BAZEL_BUILD_ARGS=(
+    --compilation_mode=opt
+    --copt="-g"
+    --strip="never"
+    --macos_minimum_os=14
+    --spawn_strategy=standalone
+    --cxxopt="-std=c++20"
+)
 echo "Building shared library..."
-(cd "$TEMP_DIR" && bazel build \
-    --compilation_mode=opt \
-    --copt="-g" \
-    --strip="never" \
-    --macos_minimum_os=14 \
-    --spawn_strategy=standalone \
-    --cxxopt="-std=c++20" \
-    //iamf/include/iamf_tools:iamf_tools)
+(cd "$TEMP_DIR" && bazel build "${BAZEL_BUILD_ARGS[@]}" //iamf/include/iamf_tools:iamf_tools)
+
+# Patch OBR (unreported-until-recently upstream bug, our pinned commit
+# google/obr@478dc7c predates the fix): the HRIR filter kernels iamf-tools'
+# OBR dependency convolves with audio are resampled to match content sample
+# rate using a signal-amplitude-preserving resampler, but a filter kernel
+# needs an extra wav_rate/target_rate gain compensation on top of that when
+# it's going to be used in a convolution (discrete convolution implicitly
+# assumes a fixed per-sample dt, which halves at 2x the sample rate) --
+# without it, binaural rendering of content above OBR's native HRIR asset
+# rate (measured: 48kHz assets) comes out exactly 2x (+6.02dB) too loud.
+#
+# Since fixed upstream in AOMediaCodec/oar@b8ceea9 ("Fix OBR resampler
+# downsampling errors and rate-dependent binaural loudness"), but we stay
+# pinned to google/obr@478dc7c (see MODULE.bazel above) rather than
+# tracking oar, so this one fix from that commit is applied by hand:
+# patches/sh_hrir_creator.cc is our own copy of the file with just that
+# fix (see the LOCAL PATCH comment inside it for exactly what and why).
+#
+# Applied by overwriting OBR's fetched copy of the file in Bazel's own
+# external-repository cache (found via `bazel info output_base`, stable
+# and machine-independent) after the first build has fetched it, then
+# rebuilding -- Bazel picks up the on-disk change and only recompiles
+# what depends on it, so this second build is fast. Re-applied on every
+# run of this script, on any machine -- no persistent local state
+# required beyond the vendored .cc file itself.
+#
+# TO REMOVE: once we bump our OBR pin to a commit at or past
+# b8ceea912bcee75c02171ec1b07670090d67abe0, delete this step and
+# patches/sh_hrir_creator.cc.
+echo "Patching OBR dependency (HRIR resample gain fix)..."
+OBR_OUTPUT_BASE=$(cd "$TEMP_DIR" && bazel info output_base)
+OBR_SH_HRIR_CREATOR="$OBR_OUTPUT_BASE/external/+_repo_rules+com_google_obr/obr/ambisonic_binaural_decoder/sh_hrir_creator.cc"
+if [ ! -f "$OBR_SH_HRIR_CREATOR" ]; then
+    echo "ERROR: expected fetched OBR source not found at $OBR_SH_HRIR_CREATOR" \
+         "-- iamf-tools' MODULE.bazel or Bazel's external-repository naming" \
+         "may have changed. Update this script's patch step to match." >&2
+    exit 1
+fi
+chmod u+w "$OBR_SH_HRIR_CREATOR"
+cp "$ROOT_DIR/patches/sh_hrir_creator.cc" "$OBR_SH_HRIR_CREATOR"
+
+echo "Rebuilding shared library with OBR patch applied..."
+(cd "$TEMP_DIR" && bazel build "${BAZEL_BUILD_ARGS[@]}" //iamf/include/iamf_tools:iamf_tools)
 
 mkdir -p "$DEST_LIB_DIR" "$DEST_PROTO_DIR" "$DEST_INCLUDE_DIR"
 
