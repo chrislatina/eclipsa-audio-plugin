@@ -34,3 +34,9 @@ obj/
 .idea/
 CMakeSettings.json
 
+# Scratch/cache dirs created by third_party/*/scripts/update.sh
+# (cloned-repo staging dirs, and update.sh's auto-downloaded pinned
+# Bazel binary when the system's doesn't match .bazelversion).
+third_party/*/scripts/*_temp/
+third_party/*/scripts/.bazel-cache/
+
