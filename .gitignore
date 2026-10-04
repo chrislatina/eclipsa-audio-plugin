@@ -30,3 +30,7 @@ obj/
 .idea/
 CMakeSettings.json
 
+# ignore auto dirtied files by scripts
+common/processors/render/RenderProcessor.cpp.rej
+third_party/libear/CMakeLists.txt.rej
+third_party/obr/CMakeLists.txt.rej
